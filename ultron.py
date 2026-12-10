@@ -131,6 +131,58 @@ def open_app(name):
     return f"{name} khol diya"
 
 
+REELS = {
+    # pkg: (link, tab ka naam, fallback tap position screen ke fraction me (x, y) ya None)
+    "com.instagram.android": ("https://www.instagram.com/reels/", "Reels", (0.32, 0.946)),
+    "com.google.android.youtube": ("https://www.youtube.com/shorts", "Shorts", None),
+}
+
+
+def ui_nodes():
+    """Screen ke saare elements (label + bounds) padho."""
+    xml = adb("uiautomator dump /dev/tty", timeout=30)
+    nodes = []
+    for node in re.findall(r"<node [^>]*>", xml):
+        label = re.search(r'content-desc="([^"]*)"', node)
+        text = re.search(r' text="([^"]*)"', node)
+        b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
+        name = (label.group(1) if label and label.group(1) else (text.group(1) if text else ""))
+        if name and b:
+            nodes.append((name, tuple(int(v) for v in b.groups())))
+    return nodes
+
+
+def ui_tap(label):
+    """Screen par jis element ka naam `label` se shuru hota hai (sabse neeche wala) us par tap."""
+    cands = [b for name, b in ui_nodes() if name.lower().startswith(label.lower())]
+    if not cands:
+        return False
+    x1, y1, x2, y2 = max(cands, key=lambda c: c[1])
+    adb(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+    return True
+
+
+def open_reels(name):
+    """Instagram Reels / YouTube Shorts seedha kholo (home feed nahi)."""
+    if (e := need_adb()):
+        return e
+    pkg = find_pkg(name)
+    if pkg not in REELS:
+        return open_app(name)
+    url, label, fallback = REELS[pkg]
+    adb(f"am start -a android.intent.action.VIEW -d {shlex.quote(url)} -p {pkg}")
+    time.sleep(5)
+    if ui_tap(label):
+        time.sleep(2)
+        return f"{name} ka {label} tab khol diya"
+    if fallback:
+        w, h = screen_size()
+        adb(f"input tap {int(w * fallback[0])} {int(h * fallback[1])}")
+        time.sleep(2)
+        return f"{name} ka {label} tab (position se) khol diya"
+    return f"{name} khola, par {label} tab nahi mila (python ultron.py uidump chalao)"
+
+
 def scroll(direction="next", count=1, delay_min=3.0, delay_max=6.0):
     """next = reel/feed aage (swipe up), previous = peeche (swipe down)."""
     if (e := need_adb()):
@@ -231,6 +283,8 @@ def call(name):
 TOOLS = [
     {"name": "open_app", "description": "Phone me app kholo (instagram, youtube, whatsapp, chrome, ...).",
      "input_schema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
+    {"name": "open_reels", "description": "Instagram Reels ya YouTube Shorts seedha kholo (reels dekhne/scroll karne se pehle ye use kar).",
+     "input_schema": {"type": "object", "properties": {"name": {"type": "string", "enum": ["instagram", "youtube"]}}, "required": ["name"]}},
     {"name": "scroll", "description": "Screen scroll karo. next = reel/feed aage, previous = peeche.",
      "input_schema": {"type": "object", "properties": {
          "direction": {"type": "string", "enum": ["next", "previous"]},
@@ -256,6 +310,8 @@ def run_tool(name, a):
     try:
         if name == "open_app":
             return open_app(a["name"])
+        if name == "open_reels":
+            return open_reels(a["name"])
         if name == "scroll":
             return scroll(a.get("direction", "next"), a.get("count", 1))
         if name == "press":
@@ -362,8 +418,9 @@ def quick(text):
     m = re.search(r"(?:open|launch)\s+([a-z0-9]+)", t) or \
         re.search(r"([a-z0-9]+)\s+(?:kholo|khol do|khol de|khol|chalu karo|start karo)\b", t)
     if m and find_pkg(m.group(1)):
-        out = open_app(m.group(1))
-        if "scroll" in t or "reel" in t or "short" in t:
+        wants_reels = "reel" in t or "short" in t
+        out = open_reels(m.group(1)) if wants_reels else open_app(m.group(1))
+        if "scroll" in t or wants_reels:
             out += ". " + scroll("next", n or 5)
         return out
 
@@ -443,6 +500,10 @@ def main():
         return
     if cmd == "connect" and len(args) == 2:
         print(sh(f"adb connect {shlex.quote(args[1])}"))
+        return
+    if cmd == "uidump":
+        for name, b in ui_nodes():
+            print(name, b)
         return
     if cmd == "run" and len(args) >= 2:
         say(handle(" ".join(args[1:])))
